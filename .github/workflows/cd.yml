@@ -92,7 +92,7 @@ jobs:
           username: ${{ secrets.EC2_USERNAME }}
           key: ${{ secrets.EC2_SSH_KEY }}
           source: namyeongjun/docker-compose.yaml
-          target: ~/app
+          target: ~/leets
           strip_components: 1
 
       - name: Deploy on EC2
@@ -109,7 +109,7 @@ jobs:
           envs: JWT_SECRET,DB_URL,DB_USERNAME,DB_PASSWORD
           script: |
             set -e
-            cd ~/app
+            cd ~/leets
             umask 077
             {
               printf 'JWT_SECRET=%s\n' "$JWT_SECRET"
@@ -123,3 +123,30 @@ jobs:
             docker compose pull app
             docker compose up -d
             docker image prune -f
+
+  notify-failure:
+    needs: [build-and-push, deploy]
+    if: failure()
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Notify Discord on failure
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          WORKFLOW: ${{ github.workflow }}
+          REF: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          SHA: ${{ github.sha }}
+          FAILED_JOB: ${{ needs.build-and-push.result == 'failure' && '빌드/이미지 push' || '서버 배포' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [ -z "$DISCORD_WEBHOOK_URL" ] && { echo "DISCORD_WEBHOOK_URL not set"; exit 0; }
+          jq -n --arg wf "$WORKFLOW" --arg ref "$REF" --arg actor "$ACTOR" \
+                --arg sha "${SHA:0:7}" --arg url "$RUN_URL" --arg job "$FAILED_JOB" \
+            '{embeds: [{title: ("❌ " + $wf + " 실패"), url: $url, color: 15548997,
+              fields: [{name: "실패 단계", value: $job, inline: true},
+                       {name: "브랜치", value: $ref, inline: true},
+                       {name: "커밋", value: $sha, inline: true},
+                       {name: "실행자", value: $actor, inline: true}],
+              description: ("[실행 로그 보기](" + $url + ")")}]}' \
+          | curl -sS -H "Content-Type: application/json" -d @- "$DISCORD_WEBHOOK_URL"

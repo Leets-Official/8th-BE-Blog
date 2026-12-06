@@ -6,10 +6,9 @@ on:
       - "namyeongjun/**"
       - ".github/workflows/**"
   push:
-    branch:
+    branches:
       - "나명준/*"
-    branches-ignore:
-      - "나명준/main"
+      - "!나명준/main"
     paths:
       - "namyeongjun/**"
       - ".github/workflows/**"
@@ -63,3 +62,23 @@ jobs:
         with:
           name: test-report
           path: namyeongjun/build/reports/tests
+
+      - name: Notify Discord on failure
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          WORKFLOW: ${{ github.workflow }}
+          REF: ${{ github.head_ref || github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [ -z "$DISCORD_WEBHOOK_URL" ] && { echo "DISCORD_WEBHOOK_URL not set"; exit 0; }
+          jq -n --arg wf "$WORKFLOW" --arg ref "$REF" --arg actor "$ACTOR" \
+                --arg sha "${SHA:0:7}" --arg url "$RUN_URL" \
+            '{embeds: [{title: ("❌ " + $wf + " 실패"), url: $url, color: 15548997,
+              fields: [{name: "브랜치", value: $ref, inline: true},
+                       {name: "커밋", value: $sha, inline: true},
+                       {name: "실행자", value: $actor, inline: true}],
+              description: ("[실행 로그 보기](" + $url + ")")}]}' \
+          | curl -sS -H "Content-Type: application/json" -d @- "$DISCORD_WEBHOOK_URL"
