@@ -1,0 +1,152 @@
+name: CD
+
+on:
+  push:
+    branches:
+      - "나명준/main"
+    paths:
+      - "namyeongjun/**"
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAME: nanajun/leets8
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+
+    defaults:
+      run:
+        working-directory: namyeongjun
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Build & Test
+        env:
+          PROFILES_ACTIVE: local
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+        run: |
+          chmod +x gradlew
+          ./gradlew build --no-daemon
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build & Push image
+        uses: docker/build-push-action@v6
+        with:
+          context: namyeongjun
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:latest
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Copy docker-compose.yaml to EC2
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USERNAME }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          source: namyeongjun/docker-compose.yaml
+          target: ~/leets
+          strip_components: 1
+
+      - name: Deploy on EC2
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          DB_URL: ${{ secrets.DB_URL }}
+          DB_USERNAME: ${{ secrets.DB_USERNAME }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USERNAME }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          envs: JWT_SECRET,DB_URL,DB_USERNAME,DB_PASSWORD
+          script: |
+            set -e
+            cd ~/leets
+            umask 077
+            {
+              printf 'JWT_SECRET=%s\n' "$JWT_SECRET"
+              printf 'DB_URL=%s\n' "$DB_URL"
+              printf 'DB_USERNAME=%s\n' "$DB_USERNAME"
+              printf 'DB_PASSWORD=%s\n' "$DB_PASSWORD"
+              printf 'REDIS_HOST=redis\n'
+              printf 'REDIS_PORT=6379\n'
+              printf 'PROFILES_ACTIVE=dev\n'
+            } > .env.dev
+            docker compose pull app
+            docker compose up -d
+            docker image prune -f
+
+  notify-failure:
+    needs: [build-and-push, deploy]
+    if: failure()
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Notify Discord on failure
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          WORKFLOW: ${{ github.workflow }}
+          REF: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          SHA: ${{ github.sha }}
+          FAILED_JOB: ${{ needs.build-and-push.result == 'failure' && '빌드/이미지 push' || '서버 배포' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [ -z "$DISCORD_WEBHOOK_URL" ] && { echo "DISCORD_WEBHOOK_URL not set"; exit 0; }
+          jq -n --arg wf "$WORKFLOW" --arg ref "$REF" --arg actor "$ACTOR" \
+                --arg sha "${SHA:0:7}" --arg url "$RUN_URL" --arg job "$FAILED_JOB" \
+            '{embeds: [{title: ("❌ " + $wf + " 실패"), url: $url, color: 15548997,
+              fields: [{name: "실패 단계", value: $job, inline: true},
+                       {name: "브랜치", value: $ref, inline: true},
+                       {name: "커밋", value: $sha, inline: true},
+                       {name: "실행자", value: $actor, inline: true}],
+              description: ("[실행 로그 보기](" + $url + ")")}]}' \
+          | curl -sS -H "Content-Type: application/json" -d @- "$DISCORD_WEBHOOK_URL"

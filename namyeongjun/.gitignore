@@ -39,3 +39,7 @@ out/
 .vscode/
 
 .env.*
+.env
+
+!**/secrets
+
