@@ -1,0 +1,18 @@
+# EC2 (t3.micro, 1 GB): pull the image the CD workflow pushed, never build here.
+# IMAGE_REPOSITORY and IMAGE_TAG are written to .env by .github/workflows/cd.yml.
+services:
+  app:
+    image: ${IMAGE_REPOSITORY:?IMAGE_REPOSITORY가 필요합니다}:${IMAGE_TAG:?IMAGE_TAG가 필요합니다}
+    pull_policy: always
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      JAVA_TOOL_OPTIONS: -Xmx256m -XX:ActiveProcessorCount=2
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+  db:
+    deploy:
+      resources:
+        limits:
+          memory: 384M

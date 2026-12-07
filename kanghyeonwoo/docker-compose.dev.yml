@@ -1,0 +1,9 @@
+# Local development: build the image from the jar in build/libs and use the dev profile.
+#   ./gradlew bootJar && docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+services:
+  app:
+    build: .
+    image: leets-blog:dev
+    environment:
+      SPRING_PROFILES_ACTIVE: dev
+      SPRING_JPA_SHOW_SQL: 'true'

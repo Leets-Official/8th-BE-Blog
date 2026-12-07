@@ -1,0 +1,63 @@
+# Shared settings. Combine with one override file:
+#   local: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+#   EC2:   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --wait
+# Secrets come from the .env file next to this file (see .env.compose.example), never from git.
+name: leets-blog
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: blog
+      MYSQL_USER: blog
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD를 .env에 설정하세요}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD를 .env에 설정하세요}
+      TZ: UTC
+    # Small buffers so MySQL and the JVM both fit in a 1 GB t3.micro.
+    command:
+      - --innodb-buffer-pool-size=64M
+      - --performance-schema=OFF
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+    healthcheck:
+      # `mysqladmin ping` succeeds once the server accepts connections; the app waits for this.
+      test: ['CMD-SHELL', 'mysqladmin ping -h 127.0.0.1 -u root -p"$$MYSQL_ROOT_PASSWORD" --silent']
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 30s
+    volumes:
+      - db-data:/var/lib/mysql
+    # No `ports:` here: 3306 is reachable only from the app on the internal network.
+    networks:
+      - database
+    restart: unless-stopped
+
+  app:
+    environment:
+      BLOG_DB_URL: jdbc:mysql://db:3306/blog?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+      BLOG_DB_PLATFORM: mysql
+      SPRING_DATASOURCE_USERNAME: blog
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD를 .env에 설정하세요}
+      SPRING_JPA_SHOW_SQL: 'false'
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET을 .env에 설정하세요}
+      KAKAO_CLIENT_ID: ${KAKAO_CLIENT_ID:-}
+      KAKAO_CLIENT_SECRET: ${KAKAO_CLIENT_SECRET:-}
+      KAKAO_CALLBACK_URL: ${KAKAO_CALLBACK_URL:-}
+      KAKAO_FRONTEND_URL: ${KAKAO_FRONTEND_URL:-}
+    ports:
+      - '8080:8080'
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - default
+      - database
+    restart: unless-stopped
+
+networks:
+  # internal: containers on this network cannot reach, or be reached from, outside the host.
+  database:
+    internal: true
+
+volumes:
+  db-data:
