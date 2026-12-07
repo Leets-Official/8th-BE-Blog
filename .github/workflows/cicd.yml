@@ -27,7 +27,9 @@ jobs:
       - name: application.yml 만들기 (Secrets)
         env:
           APPLICATION_YML: ${{ secrets.APPLICATION_YML }}
-        run: printf '%s' "$APPLICATION_YML" > src/main/resources/application.yml
+        run: |
+          mkdir -p src/main/resources
+          printf '%s' "$APPLICATION_YML" > src/main/resources/application.yml
 
       - name: jar 빌드
         run: |
