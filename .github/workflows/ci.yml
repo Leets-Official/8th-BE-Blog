@@ -1,0 +1,68 @@
+# CI: every PR (and every push to a 강현우/* work branch) must pass tests, lint and an image build.
+# It needs no secrets, so it also runs for PRs from the fork into Leets-Official.
+name: CI
+
+on:
+  pull_request:
+    paths:
+      - 'kanghyeonwoo/**'
+      - '.github/workflows/**'
+  push:
+    branches:
+      - '강현우/**'
+      - '!강현우/main' # cd.yml handles main
+    paths:
+      - 'kanghyeonwoo/**'
+      - '.github/workflows/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: kanghyeonwoo
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      # check = tests + Checkstyle + PMD + Spotless. bootJar produces build/libs/app.jar for the image.
+      - name: Test, lint and build jar
+        run: ./gradlew check bootJar --console=plain
+
+      - name: Validate compose files
+        env:
+          MYSQL_PASSWORD: ci
+          MYSQL_ROOT_PASSWORD: ci
+          JWT_SECRET: ci
+          IMAGE_REPOSITORY: ci/leets-blog
+          IMAGE_TAG: ci
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
+
+      - name: Build Docker image (not pushed)
+        run: docker build -t leets-blog:ci .
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports
+          path: kanghyeonwoo/build/reports/
+          retention-days: 7
