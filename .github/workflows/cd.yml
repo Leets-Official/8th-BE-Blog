@@ -123,12 +123,14 @@ jobs:
             printf 'IMAGE_REPOSITORY=%s\nIMAGE_TAG=%s\n' "$IMAGE_REPOSITORY" "$IMAGE_TAG"
           } | ssh ec2 "umask 077 && cat > ~/$DEPLOY_DIR/.env"
 
+      # prune -a deletes every image no running container uses. SHA-tagged images would otherwise
+      # pile up on every deploy and fill the 8 GB disk. A rollback simply pulls the old tag again.
       - name: Pull and start containers
         run: |
           ssh ec2 "cd ~/$DEPLOY_DIR && \
             sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml pull app && \
             sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --wait --wait-timeout 180 && \
-            sudo docker image prune -f"
+            sudo docker image prune -af"
           echo "Deployed $IMAGE_REPOSITORY:$IMAGE_TAG" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Show container state on failure
