@@ -84,10 +84,14 @@ public class JdbcSearchStore implements SearchStore, SearchPostProjectionStore, 
             }
             jdbc.update("INSERT INTO search_events(keyword_id, searched_at) VALUES (?, ?)", keyword.id(), time(at));
             incrementBucket(keyword.id(), at);
-            jdbc.update("""
-                MERGE INTO search_dedup_states(keyword_id, session_key, last_counted_at)
-                KEY(keyword_id, session_key) VALUES (?, ?, ?)
-                """, keyword.id(), sessionKey, time(at));
+            int changed = jdbc.update("""
+                UPDATE search_dedup_states SET last_counted_at = ? WHERE keyword_id = ? AND session_key = ?
+                """, time(at), keyword.id(), sessionKey);
+            if (changed == 0) {
+                jdbc.update("""
+                    INSERT INTO search_dedup_states(keyword_id, session_key, last_counted_at) VALUES (?, ?, ?)
+                    """, keyword.id(), sessionKey, time(at));
+            }
         });
     }
 
@@ -107,11 +111,21 @@ public class JdbcSearchStore implements SearchStore, SearchPostProjectionStore, 
     public void rebuildBuckets() {
         write(() -> {
             jdbc.update("DELETE FROM search_keyword_buckets");
-            jdbc.update("""
-                INSERT INTO search_keyword_buckets(keyword_id, bucket_start, search_count)
-                SELECT keyword_id, DATE_TRUNC('MINUTE', searched_at), COUNT(*) FROM search_events
-                GROUP BY keyword_id, DATE_TRUNC('MINUTE', searched_at)
-                """);
+            // Minute truncation runs in Java because H2 and MySQL spell it differently.
+            Map<Map.Entry<Long, Instant>, Long> buckets = new HashMap<>();
+            jdbc.query("SELECT keyword_id, searched_at FROM search_events", (ResultSet rs) -> {
+                Instant minute = rs.getObject("searched_at", OffsetDateTime.class)
+                        .toInstant()
+                        .truncatedTo(ChronoUnit.MINUTES);
+                buckets.merge(Map.entry(rs.getLong("keyword_id"), minute), 1L, Long::sum);
+            });
+            jdbc.batchUpdate(
+                    "INSERT INTO search_keyword_buckets(keyword_id, bucket_start, search_count) VALUES (?, ?, ?)",
+                    buckets.entrySet().stream()
+                            .map(bucket -> new Object[] {
+                                bucket.getKey().getKey(), time(bucket.getKey().getValue()), bucket.getValue()
+                            })
+                            .toList());
         });
     }
 
@@ -175,17 +189,20 @@ public class JdbcSearchStore implements SearchStore, SearchPostProjectionStore, 
 
     @Override
     public void upsert(PostProjection post) {
-        jdbc.update(
+        String normalizedTitle = SearchNormalization.normalize(post.title());
+        int changed = jdbc.update(
                 """
-                    MERGE INTO search_post_projections(post_id, title, normalized_title, author_id, created_at, visible)
-                    KEY(post_id) VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                post.id(),
-                post.title(),
-                SearchNormalization.normalize(post.title()),
-                post.authorId(),
-                post.createdAt(),
-                post.visible());
+                    UPDATE search_post_projections
+                    SET title = ?, normalized_title = ?, author_id = ?, created_at = ?, visible = ?
+                    WHERE post_id = ?
+                    """, post.title(), normalizedTitle, post.authorId(), post.createdAt(), post.visible(), post.id());
+        if (changed == 0) {
+            jdbc.update(
+                    """
+                        INSERT INTO search_post_projections(post_id, title, normalized_title, author_id, created_at, visible)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """, post.id(), post.title(), normalizedTitle, post.authorId(), post.createdAt(), post.visible());
+        }
     }
 
     @Override

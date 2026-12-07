@@ -27,7 +27,7 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 @SecurityScheme(name = "BearerAuth", type = SecuritySchemeType.HTTP, scheme = "bearer", bearerFormat = "JWT")
 public class SecurityConfiguration {
     private static final String[] PUBLIC_PATHS = {
-        "/api/v2/auth/**", "/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**"
+        "/api/v2/auth/**", "/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**", "/actuator/health/**"
     };
 
     @Bean

@@ -8,7 +8,12 @@ import java.util.Set;
 import javax.sql.DataSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-/** Upgrades the existing H2 schema before Hibernate adds non-null fields and constraints. */
+/**
+ * Upgrades the existing H2 schema before Hibernate adds non-null fields and constraints.
+ *
+ * <p>Only H2 files from earlier weeks can hold the legacy schema. MySQL databases start from the current
+ * entities, so the H2-only DDL below is skipped there.
+ */
 public class ModerationSchemaMigration {
     private final DataSource dataSource;
     private final JdbcTemplate jdbc;
@@ -20,11 +25,15 @@ public class ModerationSchemaMigration {
 
     public void migrate() throws SQLException {
         Set<String> tables = new HashSet<>();
-        try (Connection connection = dataSource.getConnection();
-                var rows = connection.getMetaData().getTables(null, connection.getSchema(), null, new String[] {"TABLE"
-                })) {
-            while (rows.next()) {
-                tables.add(rows.getString("TABLE_NAME").toLowerCase(Locale.ROOT));
+        try (Connection connection = dataSource.getConnection()) {
+            var metadata = connection.getMetaData();
+            if (!"H2".equals(metadata.getDatabaseProductName())) {
+                return;
+            }
+            try (var rows = metadata.getTables(null, connection.getSchema(), null, new String[] {"TABLE"})) {
+                while (rows.next()) {
+                    tables.add(rows.getString("TABLE_NAME").toLowerCase(Locale.ROOT));
+                }
             }
         }
         if (tables.contains("reports")) {
