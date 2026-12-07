@@ -26,3 +26,5 @@ Thumbs.db
 # Agent
 .claude/
 .cursor/
+
+src/main/resources/application.yml

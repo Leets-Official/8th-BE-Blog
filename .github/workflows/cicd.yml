@@ -1,0 +1,64 @@
+name: CI/CD
+
+on:
+  push:
+    branches: ["김한결/9주차"]
+  pull_request:
+    branches: ["김한결/main"]
+  workflow_dispatch:
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hangyeol
+
+    steps:
+      - name: 코드 받기
+        uses: actions/checkout@v5
+
+      - name: JDK 21 설치
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: application.yml 만들기 (Secrets)
+        env:
+          APPLICATION_YML: ${{ secrets.APPLICATION_YML }}
+        run: |
+          mkdir -p src/main/resources
+          printf '%s' "$APPLICATION_YML" > src/main/resources/application.yml
+
+      - name: jar 빌드
+        run: |
+          chmod +x gradlew
+          ./gradlew build -x test
+
+      - name: EC2로 파일 보내기
+        if: github.event_name != 'pull_request'
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ubuntu
+          key: ${{ secrets.EC2_KEY }}
+          source: "hangyeol/build/libs/app.jar,hangyeol/Dockerfile,hangyeol/docker-compose.yml"
+          target: /home/ubuntu/blog
+          strip_components: 1
+
+      - name: EC2에서 docker compose up
+        if: github.event_name != 'pull_request'
+        uses: appleboy/ssh-action@v1
+        env:
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ubuntu
+          key: ${{ secrets.EC2_KEY }}
+          envs: DB_PASSWORD
+          script: |
+            cd /home/ubuntu/blog
+            echo "DB_PASSWORD=$DB_PASSWORD" > .env
+            docker compose up -d --build
+            docker image prune -f
