@@ -1,0 +1,110 @@
+name: Blog CD (한다경)
+
+on:
+  push:
+    branches: ['한다경/main']
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Existing image commit SHA (leave blank to build the selected commit)'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blog-ec2-handagyeong
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/한다경/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: leets-week9-handagyeong
+    defaults:
+      run:
+        shell: bash
+    env:
+      IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Select image tag
+        env:
+          REQUESTED_TAG: ${{ inputs.image_tag }}
+        run: |
+          image_tag="${REQUESTED_TAG:-$GITHUB_SHA}"
+          if [[ ! "$image_tag" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Provide a full 40-character commit SHA.' >&2
+            exit 1
+          fi
+          : "${IMAGE_REPOSITORY:?Set the IMAGE_REPOSITORY variable}"
+          printf 'IMAGE_TAG=%s\n' "$image_tag" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v5
+        if: github.event_name == 'push' || inputs.image_tag == ''
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Test and publish image
+        if: github.event_name == 'push' || inputs.image_tag == ''
+        working-directory: '한다경'
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          bash ./gradlew build
+          printf '%s' "$DOCKERHUB_TOKEN" |
+            docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          docker build --tag "$IMAGE_REPOSITORY:$IMAGE_TAG" .
+          docker push "$IMAGE_REPOSITORY:$IMAGE_TAG"
+
+      - name: Deploy to EC2
+        env:
+          EC2_HOST: ${{ vars.EC2_HOST }}
+          EC2_USER: ${{ vars.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_KNOWN_HOSTS: ${{ secrets.EC2_KNOWN_HOSTS }}
+          EC2_ENV: ${{ secrets.EC2_ENV }}
+        run: |
+          : "${EC2_HOST:?Set EC2_HOST}" "${EC2_USER:?Set EC2_USER}"
+          : "${EC2_SSH_KEY:?Set EC2_SSH_KEY}" "${EC2_KNOWN_HOSTS:?Set EC2_KNOWN_HOSTS}"
+          : "${EC2_ENV:?Set EC2_ENV}"
+
+          umask 077
+          deploy_files=$(mktemp -d)
+          trap 'rm -rf -- "$deploy_files"' EXIT
+          printf '%s\n' "$EC2_SSH_KEY" > "$deploy_files/ssh_key"
+          printf '%s\n' "$EC2_KNOWN_HOSTS" > "$deploy_files/known_hosts"
+          printf '%s\nIMAGE_REPOSITORY=%s\n' "$EC2_ENV" "$IMAGE_REPOSITORY" > "$deploy_files/.env"
+          cp '한다경/docker-compose.yml' '한다경/deploy.sh' "$deploy_files/"
+
+          remote_command=$(cat <<'REMOTE'
+          set -eu
+          umask 077
+          stage=$(mktemp -d)
+          trap 'rm -rf -- "$stage"' EXIT
+          tar -xzf - -C "$stage"
+          bash "$stage/deploy.sh" "$stage" "$HOME/leets-blog" "$IMAGE_TAG"
+          REMOTE
+          )
+          tar -C "$deploy_files" -czf - .env docker-compose.yml deploy.sh |
+            ssh -i "$deploy_files/ssh_key" -o BatchMode=yes \
+              -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$deploy_files/known_hosts" -o ConnectTimeout=15 \
+              "$EC2_USER@$EC2_HOST" "IMAGE_TAG=$IMAGE_TAG
+          $remote_command"
+
+      - name: Notify Discord on failure
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          : "${DISCORD_WEBHOOK_URL:?Set DISCORD_WEBHOOK_URL}"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          jq -n --arg content "블로그 배포 실패 (${IMAGE_TAG:-$GITHUB_SHA}) $run_url" '{content: $content}' |
+            curl --fail --silent --show-error --max-time 20 --output /dev/null \
+              --header 'Content-Type: application/json' --data-binary @- "$DISCORD_WEBHOOK_URL"
