@@ -100,7 +100,15 @@ gh secret set DOCKERHUB_TOKEN -R WooDDANG/8th-BE-Blog            # 프롬프트�
    echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
    ```
 
-4. 보안 그룹 인바운드: TCP 8080(앱), TCP 22(SSH). **3306은 열지 않습니다.**
+4. **디스크 확인.** 기본 루트 볼륨은 약 7GB입니다. 7주차에 EC2에서 직접 빌드한 이미지와 빌드 캐시가 남아 있으면 MySQL 초기화가 `No space left on device`로 실패합니다. 첫 배포 때 실제로 겪은 문제라서 아래처럼 정리합니다. CD는 배포 후 `docker image prune -af`로 쓰지 않는 이미지를 지웁니다.
+
+   ```bash
+   df -h /
+   sudo docker system df
+   sudo docker image prune -af && sudo docker builder prune -af && sudo apt-get clean
+   ```
+
+5. 보안 그룹 인바운드: TCP 8080(앱), TCP 22(SSH). **3306은 열지 않습니다.**
 
 > ⚠️ **SSH 22번 포트 트레이드오프.** GitHub 호스티드 Runner의 IP는 고정되어 있지 않아서 SSH 방식 CD를 쓰려면 22번을 `0.0.0.0/0`으로 열어야 합니다. Ubuntu AMI는 비밀번호 로그인이 꺼져 있고 키 인증만 허용하므로 과제 범위에서는 허용 가능한 수준입니다. 실서비스라면 아래 대안을 권장합니다.
 > - **SSM Run Command + GitHub OIDC**: 22번을 아예 닫고, GitHub가 단기 IAM 역할로 `aws ssm send-command`를 호출합니다. 장기 키가 필요 없습니다.
